@@ -1,95 +1,102 @@
-import {
-  getAllAuthors as getAllAuthorsFromDb,
-  getAuthorById as getAuthorByIdFromDb,
-  createAuthor as createAuthorFromDb,
-  updateAuthor as updateAuthorFromDb,
-  deleteAuthor as deleteAuthorFromDb,
+import { getAuthors, getAuthorsById, createAuthor, updateAuthor, deleteAuthor, countBooksByAuthor} from "../models/authors.js";
+import { authorExists, validateAuthor } from "../validators/authors.js";
 
-} from '../models/authors.js';
-
-const getAllAuthors = async (req, res) => {
-  try {
-    const authors = await getAllAuthorsFromDb();
-    return res.status(200).json(authors);
-  } catch (error) {
-    return res.status(500).json({ message: 'Unable to retrieve authors.' });
-  }
-};
-
-const getAuthorById = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const author = await getAuthorByIdFromDb(id);
-
-    if (!author) {
-      return res.status(404).json({ message: 'Author not found.' });
+const authorHandler = async (req, res) => {
+    try {
+        const authors = await getAuthors();
+        return res.status(200).json(authors);
+    }
+    catch (error) {
+        console.log("GET/authors failed", error.message);
+        return res.status(500).json({ error: "Internal server error" })
     }
 
-    return res.status(200).json(author);
-  } catch (error) {
-    return res.status(500).json({ message: 'Unable to retrieve author.' });
-  }
 };
 
-const createAuthor = async (req, res) => {
-  try {
+const authorHandlerById = async (req, res) => {
+    const id = req.params.id;
+    try {
+        const author = await getAuthorsById(id);
+        if (!author) {
+            console.log(`GET /authors/${id} failed: author not found`);
+            return res.status(404).json({ error: `Author ${id} not found` });
+        }
+        return res.status(200).json(author);
+    }
+    catch (error) {
+        console.log("GET/authors/:id failed");
+        return res.status(500).json({ error: "Internal server error" })
+    }
+};
+
+const createAuthorHandler = async (req, res) => {
     const { id, name, birthYear } = req.body;
-
-    if (!id || !name || birthYear === undefined) {
-      return res.status(400).json({ message: 'Missing required author fields.' });
+    try {
+        const fieldError = await validateAuthor(id, name, birthYear);
+        if (fieldError) {
+            console.log("POST/authors/ failed")
+            return res.status(400).json({ error: fieldError });
+        }
+        if (await authorExists(id)) {
+            console.log("POST/authors/ failed")
+            return res.status(409).json({ error: `An author with id ${id} already exists` });
+        }
+        const newAuthor = { id: id.trim(), name: name.trim(), birthYear };
+        await createAuthor({ ...newAuthor })
+        return res.status(201).json(newAuthor);   
     }
-
-    const existingAuthor = await getAuthorByIdFromDb(id);
-    if (existingAuthor) {
-      return res.status(400).json({ message: 'Author id already exists.' });
+    catch {
+        console.log("POST/authors/ failed")
+        return res.status(500).json({ error: "Internal server error" })
     }
+}
 
-    const createdAuthor = await createAuthorFromDb({ id, name, birthYear });
-    return res.status(201).json(createdAuthor);
-  } catch (error) {
-    return res.status(500).json({ message: 'Unable to create author.' });
-  }
-};
-
-const updateAuthor = async (req, res) => {
-  try {
-    const { id } = req.params;
+const updateAuthorHandler = async (req, res) => {
+    const id = req.params.id;
     const { name, birthYear } = req.body;
+    try {
+        const fieldError = validateAuthor(id, name, birthYear);
+        if (fieldError) {
+            console.log(`PUT /authors/${id} failed:`, fieldError);
+            return res.status(400).json({ error: fieldError });
+        }
 
-    if (!name || birthYear === undefined) {
-      return res.status(400).json({ message: 'Missing required author fields.' });
+        const newUpdate = { name: name.trim(), birthYear };
+        const matched = await updateAuthor(id, newUpdate);
+        console.log("matched:", matched);
+        if (matched === 0) {
+            console.log(`PUT /authors/${id} failed: author not found`);
+            return res.status(404).json({ error: `Author ${id} not found` });
+        }
+
+        return res.status(200).json({ id, ...newUpdate });
     }
-
-    const existingAuthor = await getAuthorByIdFromDb(id);
-    if (!existingAuthor) {
-      return res.status(404).json({ message: 'Author not found.' });
+    catch (error) {
+        console.log(`PUT /authors/${id} failed:`, error.message);
+        return res.status(500).json({ error: "Internal server error" });
     }
-
-    const updatedAuthor = await updateAuthorFromDb(id, { name, birthYear });
-    return res.status(200).json(updatedAuthor);
-  } catch (error) {
-    return res.status(500).json({ message: 'Unable to update author.' });
-  }
 };
 
-const deleteAuthor = async (req, res) => {
-  try {
-    const { id } = req.params;
-
-    const existingAuthor = await getAuthorByIdFromDb(id);
-    if (!existingAuthor) {
-      return res.status(404).json({ message: 'Author not found.' });
+const deleteAuthorHandler = async (req, res) => {
+    const id = req.params.id;
+    try {
+        const booksByAuthor = await countBooksByAuthor(id)
+        if (booksByAuthor >= 1) {
+            console.log(`DELETE/authors/${id}`)
+            return res.status(409).json({message: `Author ${id} cannot be deleted because ${booksByAuthor} books still reference it. Delete or reassign those books first.`})
+        }
+        const deleteAuth = await deleteAuthor(id);
+        if (deleteAuth === 0) {
+            console.log(`DELETE/authors/${id} failed: author not found`);
+            return res.status(404).json({ error: `Author ${id} not found` });
+        }
+        return res.status(204).json({ message: `Author ${id} was deleted`})
     }
-
-    if (await authorHasBooks(id)) {
-      return res.status(409).json({ message: 'Author cannot be deleted because they still have books.' });
+    catch (error) {
+        console.log(`DELETE/authors/${id} failed:`, error.message);
+        return res.status(500).json({ error: "Internal server error" });
     }
+}
 
-    await deleteAuthorFromDb(id);
-    return res.status(204).send();
-  } catch (error) {
-    return res.status(500).json({ message: 'Unable to delete author.' });
-  }
-};
 
-export { getAllAuthors, getAuthorById, createAuthor, updateAuthor, deleteAuthor };
+export { authorHandler, authorHandlerById, createAuthorHandler, updateAuthorHandler, deleteAuthorHandler };
